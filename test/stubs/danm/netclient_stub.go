@@ -84,7 +84,7 @@ func (netClient *NetClientStub) Watch(ctx context.Context, opts meta_v1.ListOpti
 }
 
 func (netClient *NetClientStub) List(ctx context.Context, opts meta_v1.ListOptions) (*danmtypes.DanmNetList, error) {
-	return nil, nil
+	return &danmtypes.DanmNetList{Items: netClient.TestNets}, nil
 }
 
 func (netClient *NetClientStub) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts meta_v1.PatchOptions, subresources ...string) (result *danmtypes.DanmNet, err error) {

@@ -12,7 +12,7 @@ metadata:
   namespace: ## NS_NAME  ##
 spec:
   # This parameter provides a second identifier for DanmNets, and can be used to control a number of API features.
-  # For static delegates, the parameter configures which CNI configuration file is to be used if NetworkType points to a static-level CNI backend.
+  # For static delegates, the parameter configures which CNI configuration file is to be used if NetworkType points to a static-level CNI backend, unless Options.cniConfig references a NetworkAttachmentDefinition holding the CNI configuration.
   # VxLAN host interfaces are suffixed, while VLAN host interfaces are prefixed with the NetworkID.
   # This allows deployment administrators to separate their own interfaces from others' in a multi-tenant environment, i.e. by setting NetworkID to "name_namespace" value.
   # OPTIONAL - STRING, MAXIMUM 10 CHARACTERS
@@ -22,7 +22,7 @@ spec:
   # - IPVLAN option results in an IPVLAN sub-interface provisioned in L2 mode, and connected to the designated host device
   # - SRIOV option pushes a pre-allocated Virtual Function of the configured host device to the container's netns
   # - MACVLAN option results in a MACVLAN sub-interface provisioned in bridge mode, and connected to the designated host device
-  # Setting this option to another value results in delegating the network provisioning operation to the named backend with static configuration (i.e. coming from a standard CNI config file).
+  # Setting this option to another value results in delegating the network provisioning operation to the named backend with static configuration (i.e. coming from a standard CNI config file, or from the NetworkAttachmentDefinition referenced by Options.cniConfig).
   # The default IPVLAN backend is used when this parameter is not specified.
   # OPTIONAL - ONE OF {ipvlan,sriov,macvlan,<NAME_OF_ANY_STATIC_LEVEL_CNI_COMPLIANT_BINARY>}
   # DEFAULT VALUE: ipvlan
@@ -89,6 +89,22 @@ spec:
     # Note2: DANM supports resizing existing host interfaces when this parameter is UPDATEd in the network object. Unconditionally when it's increased, however all Pods connected to the network need to be first deleted before a decrement is allowed.
     # OPTIONAL - INTEGER number between 1280-9000
     mtu: ## MTU_NUMBER ##
+    # Reference to a NetworkAttachmentDefinition holding the CNI config of the static delegate denoted by NetworkType.
+    # When present, DANM reads the CNI config of the static delegate from the "config" of the referenced NetworkAttachmentDefinition, instead of the CNI config file denoted by NetworkID.
+    # The referenced NetworkAttachmentDefinition must contain a single plugin CNI config, conflists are not supported.
+    # Only supported for static delegates, and the webhook only allows referencing existing NetworkAttachmentDefinitions.
+    # The reference cannot be added, changed, or removed while any Pods are connected to the network.
+    # Referenced NetworkAttachmentDefinitions are marked with the "danm.io/cni-config-only" annotation, and NetWatcher ignores them.
+    # NetworkAttachmentDefinitions from any namespace can be referenced.
+    # OPTIONAL - OBJECT
+    cniConfig:
+      # Name of the NetworkAttachmentDefinition.
+      # MANDATORY - STRING
+      name: ## NAD_NAME ##
+      # Namespace of the NetworkAttachmentDefinition.
+      # OPTIONAL - STRING
+      # DEFAULT VALUE: namespace of the DanmNet
+      namespace: ## NAD_NAMESPACE ##
     # Policy-based IP routes belonging to this network are installed into this routing table, when a user defines them in her Pod's network allocation annotation.
     # Generally supported parameter, works with all NetworkTypes.
     # OPTIONAL - INTEGER (e.g. 201)

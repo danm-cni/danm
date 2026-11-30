@@ -192,6 +192,21 @@ The directory can be configured via setting the "CNI_CONF_DIR" environment varia
 In case there are multiple configuration files present for the same backend, users can control which one is used in a specific network provisioning operation via the NetworkID parameter.
 
 So, all in all: a Pod connecting to a network with "NetworkType" set to "bridge", and "NetworkID" set to "example_network" gets an interface provisioned by the <CONFIGURED_CNI_PATH_IN_KUBELET>/bridge binary based on the <CNI_CONF_DIR>/example_network.conf file!
+
+Alternatively, the CNI configuration of a static delegate can be stored in the API server instead of the host's disk. When the "cniConfig" option of a DanmNet, TenantNetwork, or ClusterNetwork references a NetworkAttachmentDefinition, DANM reads the static CNI configuration from the "config" of the referenced NetworkAttachmentDefinition instead of the CNI config file denoted by NetworkID.
+The reference is an object with explicit "name", and "namespace" fields, e.g.:
+```
+spec:
+  NetworkID: example_network
+  NetworkType: bridge
+  Options:
+    cniConfig:
+      name: example-bridge-config
+      namespace: example-ns
+```
+DanmNets can reference NetworkAttachmentDefinitions from any namespace. Their "namespace" field is optional, and defaults to the namespace of the DanmNet. ClusterNetworks must always provide the "namespace" field.
+TenantNetworks can only use NetworkAttachmentDefinitions from their own namespace: DANM automatically substitutes the "namespace" field with the namespace of the TenantNetwork, regardless if the tenant provided it, or not.
+NetworkAttachmentDefinitions referenced this way only hold the CNI configuration of a static delegate, they are not used directly. The DANM webhook marks them with the "danm.io/cni-config-only" annotation when a network starts referencing them, and removes the annotation once the last network referencing them is changed or deleted. NetWatcher ignores NetworkAttachmentDefinitions carrying this annotation, and removes the host interfaces it previously created for them. Conflists are not supported, the referenced CNI configuration must describe a single plugin.
 In addition to simply delegating the interface creation operation, the universally supported features of the DANM management APIs -such as static and dynamic IP route provisioning, flexible interface naming, or centralized IPAM- are also configured either before, or after the delegation took place.
 ##### Connecting Pods to specific networks
 Pods can request network connections to networks by defining one or more network connections in the annotation of their (template) spec field, according to the schema described in the **schema/network_attach.yaml** file.
@@ -399,6 +414,8 @@ Delegation to backends with static integration level (e.g. Calico, Flannel etc.)
 These files are selected based on the NetworkType parameter of the TenantNetwork.
 Network administrators can configure NetworkType: NetworkID mappings into the TenantConfig. When a TenantNetwork is created with a NetworkType having a configured mapping, DANM automatically overwrites it's NetworkID with the provided value.
 Thus it becomes guaranteed that the tenant user's network will use the right CNI configuration file during Pod creation!
+
+Alternatively, tenant users can store the CNI configuration of their static delegates in a NetworkAttachmentDefinition of their own namespace, and reference it via the "cniConfig" option of the TenantNetwork. In this case DANM reads the CNI configuration from the referenced NetworkAttachmentDefinition instead of the CNI config file denoted by the -possibly overwritten- NetworkID. The "namespace" field of the reference is always substituted with the namespace of the TenantNetwork, so tenants can never use NetworkAttachmentDefinitions of other tenants.
 #### List of validation rules
 ##### DanmNet
 Every CREATE, and ~~PUT~~ (see [https://github.com/danm-cni/danm/issues/144](https://github.com/danm-cni/danm/issues/144)) DanmNet operation is subject to the following validation rules:
@@ -424,13 +441,16 @@ Every CREATE, and ~~PUT~~ (see [https://github.com/danm-cni/danm/issues/144](htt
  19. spec.AllowedTenants is not a valid parameter for this API type
  20. spec.Options.Device_pool must be, and spec.Options.Host_device mustn't be provided for K8s Devices based networks (such as SR-IOV)
  21. Any of spec.Options.Device, spec.Options.Vlan, or spec.Options.Vxlan attributes cannot be changed if there are any Pods currently connected to the network
+ 22. spec.Options.cniConfig can only be provided for static delegates
+ 23. spec.Options.cniConfig must reference an existing NetworkAttachmentDefinition. spec.Options.cniConfig.namespace defaults to the namespace of the DanmNet when omitted
+ 24. spec.Options.cniConfig cannot be added, changed, or removed if there are any Pods currently connected to the network
 
  Every DELETE DanmNet operation is subject to the following validation rules:
- 22. the network cannot be deleted if there are any Pods currently connected to the network
+ 25. the network cannot be deleted if there are any Pods currently connected to the network
 
 Not complying with any of these rules results in the denial of the provisioning operation.
 ##### TenantNetwork
-Every CREATE, and ~~PUT~~ (see [https://github.com/danm-cni/danm/issues/144](https://github.com/danm-cni/danm/issues/144)) TenantNetwork operation is subject to the DanmNet validation rules no. 1-16, 18, 19.
+Every CREATE, and ~~PUT~~ (see [https://github.com/danm-cni/danm/issues/144](https://github.com/danm-cni/danm/issues/144)) TenantNetwork operation is subject to the DanmNet validation rules no. 1-16, 18, 19, 22, 24.
 In addition TenantNetwork provisioning has the following extra rules:
 
  1. spec.Options.Vlan cannot be provided
@@ -439,14 +459,18 @@ In addition TenantNetwork provisioning has the following extra rules:
  4. spec.Options.Vxlan cannot be modified
  5. spec.Options.Host_device cannot be modified
  6. spec.Options.Device_pool cannot be modified
+ 7. spec.Options.cniConfig.namespace is always substituted with the namespace of the TenantNetwork, and the substituted reference must point to an existing NetworkAttachmentDefinition
 
-Every DELETE TenantNetwork operation is subject to the DanmNet validation rule no.22.
+Every DELETE TenantNetwork operation is subject to the DanmNet validation rule no.25.
 
 Not complying with any of these rules results in the denial of the provisioning operation.
 ##### ClusterNetwork
-Every CREATE, and ~~PUT~~ (see [https://github.com/danm-cni/danm/issues/144](https://github.com/danm-cni/danm/issues/144)) ClusterNetwork operation is subject to the DanmNet validation rules no. 1-18, 20-21.
+Every CREATE, and ~~PUT~~ (see [https://github.com/danm-cni/danm/issues/144](https://github.com/danm-cni/danm/issues/144)) ClusterNetwork operation is subject to the DanmNet validation rules no. 1-18, 20-22, 24.
+In addition ClusterNetwork provisioning has the following extra rule:
 
-Every DELETE ClusterNetwork operation is subject to the DanmNet validation rule no.22.
+ 1. spec.Options.cniConfig.namespace must be provided, and spec.Options.cniConfig must reference an existing NetworkAttachmentDefinition
+
+Every DELETE ClusterNetwork operation is subject to the DanmNet validation rule no.25.
 
 Not complying with any of these rules results in the denial of the provisioning operation.
 ##### TenantConfig
@@ -475,6 +499,7 @@ But wait that's not all - Netwatcher is an API agnostic standalone Operator! Thi
 If your cluster uses a CNI solution driven by the NetworkAttachmentDefinition API -such as Multus, or Genie-, you can deploy netwatcher as-is to automate various network management operatios of TelCo workloads.
 
 Whenever you deploy a NAD Netwatcher will inspect the CNI config portion stored under Spec.Config. If there is a VLAN, or VxLAN identifier added to a CNI configuration it will trigger Netwatcher to create the necessary host interfaces, the exact same way as if these attributes were added to a DANM API object.
+NADs annotated with "danm.io/cni-config-only" are the exception: they only hold the CNI configuration of a static delegate referenced by the "cniConfig" option of a DanmNet, TenantNetwork, or ClusterNetwork, so Netwatcher ignores them. The host interfaces of such networks are managed based on the referencing DANM network object instead.
 For example if you want your IPVLAN type NAD to be connected to a specific VLAN just add the tag to your object the following way:
 ```
 apiVersion: "k8s.cni.cncf.io/v1"

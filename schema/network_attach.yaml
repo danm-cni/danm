@@ -29,7 +29,7 @@ spec:
       #   OPTION3: "clusterNetwork": Name of the ClusterNetwork (i.e. ObjectMeta.Name) to which the interface should be connected to.
       #   "ip": desired IPv4 address assigment scheme.
       #     Mandatory for connecting to networks with dynamic NetworkTypes, such as IPVLAN, MACVLAN, or SR-IOV.
-      #     Optional for static NetworkTypes. When "ip" is defined for a static network also having Spec.Options.Cidr set, the "ipam" section of its static CNI config file is overwritten by DANM IPAM.
+      #     Optional for static NetworkTypes. When "ip" is defined for a static network also having Spec.Options.Cidr set, the "ipam" section of its static CNI config (file, or NetworkAttachmentDefinition referenced by Spec.Options.cniConfig) is overwritten by DANM IPAM.
       #     OPTIONAL PARAMETER
       #     Possible values:
       #     - "dynamic": the first free IPv4 address is dynamically allocated from the referenced network's allocation pool
@@ -38,7 +38,7 @@ spec:
       #     - "none": no IPv4 is allocated to the interface
       #   "ip6": desired IPv6 address assigment scheme.
       #     Mandatory for connecting to networks with dynamic NetworkTypes, such as IPVLAN, MACVLAN, or SR-IOV.
-      #     Optional for static NetworkTypes. When "ip6" is defined for a static network also having Spec.Options.Net6 set, the "ipam" section of its static CNI config file is overwritten by DANM IPAM.
+      #     Optional for static NetworkTypes. When "ip6" is defined for a static network also having Spec.Options.Net6 set, the "ipam" section of its static CNI config (file, or NetworkAttachmentDefinition referenced by Spec.Options.cniConfig) is overwritten by DANM IPAM.
       #     OPTIONAL PARAMETER
       #     Possible values:
       #     - "dynamic": the first free IPv6 address is dynamically allocated from the referenced network's V6 allocation pool

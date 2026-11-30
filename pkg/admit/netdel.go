@@ -55,6 +55,13 @@ func (validator *Validator) DeleteNetwork(responseWriter http.ResponseWriter, re
 			}
 		}
 	}
+	if !isDryRun {
+		err = releaseCniConfigRef(validator.Client, validator.NadClient, oldManifest, admissionReview.Request.Namespace)
+		if err != nil {
+			SendErroneousAdmissionResponse(responseWriter, admissionReview.Request, err)
+			return
+		}
+	}
 	responseAdmissionReview := v1beta1.AdmissionReview{
 		Response: CreateReviewResponseFromPatches(nil),
 	}

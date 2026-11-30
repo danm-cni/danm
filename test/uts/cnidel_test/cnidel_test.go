@@ -1,12 +1,16 @@
 package cnidel_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	danmtypes "github.com/danm-cni/danm/crd/apis/danm/v1"
+	nadtypes "github.com/danm-cni/danm/crd/apis/k8s.cni.cncf.io/v1"
+	nadclientset "github.com/danm-cni/danm/crd/client/nad/clientset/versioned"
+	nadfake "github.com/danm-cni/danm/crd/client/nad/clientset/versioned/fake"
 	"github.com/danm-cni/danm/pkg/cnidel"
 	"github.com/danm-cni/danm/pkg/datastructs"
 	"github.com/danm-cni/danm/test/utils"
@@ -128,6 +132,30 @@ var testNets = []danmtypes.DanmNet{
 		ObjectMeta: meta_v1.ObjectMeta{Name: "static-host-device"},
 		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "statdev", Options: danmtypes.DanmNetOption{Cidr: "192.168.1.64/26", Device: "eno1", Vxlan: 6200, Mtu: 8950}},
 	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad", Namespace: "nad-test"},
+		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "nadstat", Options: danmtypes.DanmNetOption{Mtu: 9000, CniConfig: danmtypes.CniConfigRef{Name: "static-nad"}}},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad-ip"},
+		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "nadstat", Options: danmtypes.DanmNetOption{Cidr: "192.168.1.64/26", CniConfig: danmtypes.CniConfigRef{Name: "static-nad", Namespace: "nad-test"}}},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad-missing", Namespace: "nad-test"},
+		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "statdev", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "missing-nad"}}},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad-conflist", Namespace: "nad-test"},
+		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "statdev", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "conflist-nad"}}},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad-invalid", Namespace: "nad-test"},
+		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "statdev", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "invalid-nad"}}},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad-no-namespace"},
+		Spec:       danmtypes.DanmNetSpec{NetworkType: "genericStatic", NetworkID: "statdev", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "static-nad"}}},
+	},
 }
 
 var expectedCniConfigs = []CniConf{
@@ -150,6 +178,8 @@ var expectedCniConfigs = []CniConf{
 	{"bridge-l3-ds", []byte(`{"cniexp":{"cnitype":"macvlan","ip":"192.168.1.65/26","ip6":"2a00:8a00:a000:1193::/64","env":{"CNI_COMMAND":"ADD","CNI_IFNAME":"eth0"}},"cniconf":{"cniVersion":"0.3.1","name": "bridge_l3","type": "bridge","bridge": "mynet0","isDefaultGateway": true,"forceAddress": false,"ipMasq": true,"hairpinMode": true,"ipam": {"type": "fakeipam","ips":[{"ipcidr":"192.168.1.65/26","version":4}]}}}`)},
 	{"deletebridge", []byte(`{"cniexp":{"cnitype":"macvlan","env":{"CNI_COMMAND":"DEL","CNI_IFNAME":"eth0"}},"cniconf":{"cniVersion":"0.3.1","name": "bridge_l2","type": "bridge","bridge": "mynet0","ipam": {"type": "fakeipam","ips":[{"ipcidr":"192.168.1.65/26","version":4}]}}}`)},
 	{"deletebridge-wo-ipam", []byte(`{"cniexp":{"cnitype":"macvlan","env":{"CNI_COMMAND":"DEL","CNI_IFNAME":"eth0"}},"cniconf":{"cniVersion":"0.3.1","name": "bridge_l2","type": "bridge","bridge": "mynet0"}}`)},
+	{"static-nad", []byte(`{"cniexp":{"cnitype":"genericStatic","env":{"CNI_COMMAND":"ADD","CNI_IFNAME":"eth0"}},"cniconf":{"cniVersion":"0.3.1","name":"nadstat","type":"genericStatic","master":"from-nad","mtu":9000,"ipam":{"type":"host-local"}}}`)},
+	{"static-nad-ip", []byte(`{"cniexp":{"cnitype":"genericStatic","ip":"192.168.1.65/26","env":{"CNI_COMMAND":"ADD","CNI_IFNAME":"eth0"}},"cniconf":{"cniVersion":"0.3.1","name":"nadstat","type":"genericStatic","master":"from-nad","mtu":1500,"ipam":{"type":"fakeipam","ips":[{"ipcidr":"192.168.1.65/26","version":4}]}}}`)},
 	{"static-vxlan", []byte(`{"cniexp":{"cnitype":"genericStatic","ip":"192.168.1.65/26","env":{"CNI_COMMAND":"ADD","CNI_IFNAME":"eth0"}},"cniconf":{"cniVersion":"0.3.1","name":"statdev","type": "genericStatic","master":"vx_statdev","mtu":8950,"ipam":{"type":"fakeipam","ips":[{"ipcidr":"192.168.1.65/26","version":4}]}}}`)},
 }
 
@@ -159,6 +189,21 @@ var testCniConfFiles = []CniConf{
 	{"bridge_l2.conf", []byte(`{"cniVersion":"0.3.1","name": "mynet","type": "bridge","bridge": "mynet0"}`)},
 	{"bridge_invalid.conf", []byte(`{"cniVersion":"0.3.1","name": "mynet","type": "bridge","bridge": "myne`)},
 	{"statdev.conf", []byte(`{"cniVersion":"0.3.1","name": "mynet","type": "genericStatic","master": "wlo1","mtu": 1500,"ipam": {"type": "host-local","subnet": "10.10.0.0/16"}}`)},
+}
+
+var testNads = []nadtypes.NetworkAttachmentDefinition{
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "static-nad", Namespace: "nad-test"},
+		Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","name":"mynet","type":"genericStatic","master":"from-nad","mtu":1500,"ipam":{"type":"host-local","subnet":"10.10.0.0/16"}}`},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "conflist-nad", Namespace: "nad-test"},
+		Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","name":"mynet","plugins":[{"type":"genericStatic","master":"from-nad"}]}`},
+	},
+	{
+		ObjectMeta: meta_v1.ObjectMeta{Name: "invalid-nad", Namespace: "nad-test"},
+		Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","name":"myne`},
+	},
 }
 
 var testEps = []danmtypes.DanmEp{
@@ -273,6 +318,12 @@ var delSetupTcs = []struct {
 	{"bridgeL2OriginalNoCidr", "bridge-noipam-l2", "simpleIpv4", "bridge-l2-orig", "", "", false, false},
 	{"bridgeWithV6Overwrite", "bridge-ipam-ipv6", "simpleIpv6", "bridge-l3-ip6", "", "", false, true},
 	{"bridgeWithDsOverwrite", "bridge-ipam-ds", "simpleDs", "bridge-l3-ds", "", "", false, true},
+	{"staticCniFromNad", "static-nad", "noIps", "static-nad", "", "", false, false},
+	{"staticCniFromNadWithIp", "static-nad-ip", "staticWithAddress", "static-nad-ip", "192.168.1.65", "", false, true},
+	{"staticCniMissingNad", "static-nad-missing", "noIps", "", "", "", true, false},
+	{"staticCniConflistNad", "static-nad-conflist", "noIps", "", "", "", true, false},
+	{"staticCniInvalidNad", "static-nad-invalid", "noIps", "", "", "", true, false},
+	{"staticCniNadWithoutNamespace", "static-nad-no-namespace", "noIps", "", "", "", true, false},
 }
 
 var delDeleteTcs = []struct {
@@ -463,11 +514,29 @@ func setupDelTest(opType string) error {
 	if err != nil {
 		return err
 	}
+	err = setupNadClient()
+	if err != nil {
+		return err
+	}
 	if opType == "ADD" {
 		err = sriov_utils.CreateTmpSysFs()
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func setupNadClient() error {
+	nadClient := nadfake.NewSimpleClientset()
+	for _, nad := range testNads {
+		_, err := nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(nad.ObjectMeta.Namespace).Create(context.TODO(), &nad, meta_v1.CreateOptions{})
+		if err != nil {
+			return err
+		}
+	}
+	cnidel.CreateNadClient = func(kubeConfig string) (nadclientset.Interface, error) {
+		return nadClient, nil
 	}
 	return nil
 }

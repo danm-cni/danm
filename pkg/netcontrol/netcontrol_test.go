@@ -76,6 +76,9 @@ var sharedTestNet = danmtypes.DanmNet{ObjectMeta: meta_v1.ObjectMeta{Name: "shar
 var sharedTestNad = nadtypes.NetworkAttachmentDefinition{ObjectMeta: meta_v1.ObjectMeta{Name: "sharednad", Namespace: "default"},
 	Spec: nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.4.0","name":"shared","type":"macvlan","master":"dev1"}`}}
 
+var cniConfigTestNad = nadtypes.NetworkAttachmentDefinition{ObjectMeta: meta_v1.ObjectMeta{Name: "sharednad", Namespace: "default", Annotations: map[string]string{NadCniConfigAnnotation: "true"}},
+	Spec: nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.4.0","name":"shared","type":"macvlan","master":"dev1"}`}}
+
 var invalidTestNad = nadtypes.NetworkAttachmentDefinition{ObjectMeta: meta_v1.ObjectMeta{Name: "invalid", Namespace: "default"}, Spec: nadtypes.NetworkAttachmentDefinitionSpec{Config: "{"}}
 
 var missingParentTestNad = nadtypes.NetworkAttachmentDefinition{ObjectMeta: meta_v1.ObjectMeta{Name: "missingparent", Namespace: "default"},
@@ -268,6 +271,7 @@ func TestEnqueue(t *testing.T) {
 		{"deleted network in tombstone is queued", DanmNetKind, cache.DeletedFinalStateUnknown{Key: "default/plain", Obj: &plainTestNet}, true, 1},
 		{"network without NetworkID is not queued", DanmNetKind, &noIDNet, true, 0},
 		{"invalid NAD is not queued", NadKind, &invalidTestNad, false, 0},
+		{"NAD only holding a CNI config is not queued", NadKind, &cniConfigTestNad, true, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,6 +284,20 @@ func TestEnqueue(t *testing.T) {
 	}
 }
 
+func TestEnqueueNadMarkedAsCniConfig(t *testing.T) {
+	netWatcher := newTestWatcher(t)
+	if netWatcher.enqueue(NadKind, &cniConfigTestNad) {
+		netWatcher.enqueue(NadKind, &sharedTestNad)
+	}
+	if netWatcher.queue.Len() != 1 {
+		t.Fatalf("marking a NAD as CNI config only: actual queue length=%d, expected queue length=1", netWatcher.queue.Len())
+	}
+	networkID, _ := netWatcher.queue.Get()
+	if networkID != "shared" {
+		t.Fatalf("marking a NAD as CNI config only: actual queued NetworkID=%s, expected NetworkID=shared", networkID)
+	}
+}
+
 func TestNetworksWithID(t *testing.T) {
 	netWatcher := newTestWatcher(t)
 	for kind, obj := range map[string]interface{}{DanmNetKind: &sharedTestNet, NadKind: &sharedTestNad} {
@@ -289,6 +307,12 @@ func TestNetworksWithID(t *testing.T) {
 		}
 	}
 	err := netWatcher.Informers[DanmNetKind].GetIndexer().Add(&plainTestNet)
+	if err != nil {
+		t.Fatalf("adding object to the cache failed:%v", err)
+	}
+	cniConfigNad := cniConfigTestNad
+	cniConfigNad.ObjectMeta.Name = "cniconfignad"
+	err = netWatcher.Informers[NadKind].GetIndexer().Add(&cniConfigNad)
 	if err != nil {
 		t.Fatalf("adding object to the cache failed:%v", err)
 	}

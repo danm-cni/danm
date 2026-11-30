@@ -1,6 +1,7 @@
 package admit
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -8,11 +9,14 @@ import (
 
 	danmtypes "github.com/danm-cni/danm/crd/apis/danm/v1"
 	danmclientset "github.com/danm-cni/danm/crd/client/clientset/versioned"
+	nadclientset "github.com/danm-cni/danm/crd/client/nad/clientset/versioned"
+	"github.com/danm-cni/danm/pkg/cnidel"
 	"github.com/danm-cni/danm/pkg/danmep"
 	"github.com/danm-cni/danm/pkg/datastructs"
 	"github.com/danm-cni/danm/pkg/ipam"
 	"github.com/danm-cni/danm/pkg/mtu"
 	admv1beta1 "k8s.io/api/admission/v1beta1"
+	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/cpuset"
 )
 
@@ -251,4 +255,47 @@ func validateMtuChange(oldManifest, newManifest *danmtypes.DanmNet, opType admv1
 		return errors.New("cannot lower MTU of a network having any Pods connected to it e.g. Pod:" + connectedEp.Spec.Pod + " in namespace:" + connectedEp.ObjectMeta.Namespace)
 	}
 	return nil
+}
+
+func validateCniConfig(oldManifest, newManifest *danmtypes.DanmNet, opType admv1beta1.Operation, namespace string, client danmclientset.Interface, nadClient nadclientset.Interface) error {
+	ref := newManifest.Spec.Options.CniConfig
+	if opType == admv1beta1.Update {
+		if !isCniConfigChanged(oldManifest, newManifest, namespace) {
+			return nil
+		}
+		isAnyPodConnectedToNetwork, connectedEp, err := danmep.ArePodsConnectedToNetwork(client, oldManifest)
+		if err != nil {
+			return errors.New("no way to tell if Pods are still using the network due to:" + err.Error())
+		}
+		if isAnyPodConnectedToNetwork {
+			return errors.New("cannot change Spec.Options.cniConfig of a network having any Pods connected to it e.g. Pod:" + connectedEp.Spec.Pod + " in namespace:" + connectedEp.ObjectMeta.Namespace)
+		}
+	}
+	if ref == (danmtypes.CniConfigRef{}) {
+		return nil
+	}
+	if IsTypeDynamic(newManifest.Spec.NetworkType) {
+		return errors.New("Spec.Options.cniConfig is only supported for static delegates!")
+	}
+	if newManifest.TypeMeta.Kind == "ClusterNetwork" && ref.Namespace == "" {
+		return errors.New("Spec.Options.cniConfig.namespace is mandatory for ClusterNetworks!")
+	}
+	resolvedRef, err := cnidel.ResolveCniConfigRef(ref, namespace)
+	if err != nil {
+		return errors.New("Spec.Options.cniConfig is invalid:" + err.Error())
+	}
+	_, err = nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(resolvedRef.Namespace).Get(context.TODO(), resolvedRef.Name, meta_v1.GetOptions{})
+	if err != nil {
+		return errors.New("NetworkAttachmentDefinition:" + resolvedRef.Namespace + "/" + resolvedRef.Name + " referenced by Spec.Options.cniConfig cannot be retrieved:" + err.Error())
+	}
+	return nil
+}
+
+func isCniConfigChanged(oldManifest, newManifest *danmtypes.DanmNet, namespace string) bool {
+	oldRef, isOldRefSet := resolveNetCniConfigRef(oldManifest, namespace)
+	newRef, isNewRefSet := resolveNetCniConfigRef(newManifest, namespace)
+	if isOldRefSet && isNewRefSet {
+		return oldRef != newRef
+	}
+	return oldManifest.Spec.Options.CniConfig != newManifest.Spec.Options.CniConfig
 }

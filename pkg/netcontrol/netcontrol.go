@@ -49,6 +49,7 @@ const (
 	NadParentAnnotation = "danm.io/parent-device"
 	//NadPatchedMasterAnnotation stores the master NetWatcher has written into the NAD, to tell it apart from a master set by the user
 	NadPatchedMasterAnnotation = "danm.io/patched-master"
+	NadCniConfigAnnotation     = "danm.io/cni-config-only"
 )
 
 // NetWatcher represents an object watching the K8s API for changes in all three network management API paths
@@ -503,6 +504,9 @@ func convertNadToDnet(nad *nadtypes.NetworkAttachmentDefinition) (*danmtypes.Dan
 		ObjectMeta: nad.ObjectMeta,
 	}
 	dnet.TypeMeta.Kind = NadKind
+	if _, isCniConfigOnly := nad.ObjectMeta.Annotations[NadCniConfigAnnotation]; isCniConfigOnly {
+		return &dnet, nil
+	}
 	delegateConf, err := multustypes.LoadDelegateNetConf([]byte(nad.Spec.Config), nil, "", "")
 	if err != nil {
 		return &dnet, errors.New("could not parse CNI config from Nad.Spec.Config into delegate type because:" + err.Error())

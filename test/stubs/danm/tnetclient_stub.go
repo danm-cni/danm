@@ -66,7 +66,7 @@ func (tnetClient *TnetClientStub) Watch(ctx context.Context, opts meta_v1.ListOp
 }
 
 func (tnetClient *TnetClientStub) List(ctx context.Context, opts meta_v1.ListOptions) (*danmtypes.TenantNetworkList, error) {
-	return nil, nil
+	return &danmtypes.TenantNetworkList{Items: tnetClient.TestTnets}, nil
 }
 
 func (tnetClient *TnetClientStub) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts meta_v1.PatchOptions, subresources ...string) (result *danmtypes.TenantNetwork, err error) {

@@ -101,6 +101,18 @@ spec:
                     - maxLength: 0
                     - format: cidr
                       pattern: ^\d+\.
+                  cniConfig:
+                    description: Reference to the NetworkAttachmentDefinition holding the CNI config of a static delegate
+                    type: object
+                    properties:
+                      name:
+                        description: Name of the NetworkAttachmentDefinition
+                        type: string
+                      namespace:
+                        description: Namespace of the NetworkAttachmentDefinition, always substituted with the namespace of the TenantNetwork
+                        type: string
+                    required:
+                    - name
                   container_prefix:
                     description: The name of the interface in the container
                     type: string
