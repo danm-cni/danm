@@ -12,6 +12,7 @@ import (
 	"github.com/danm-cni/danm/pkg/bitarray"
 	"github.com/danm-cni/danm/pkg/ipam"
 	"k8s.io/api/admission/v1beta1"
+	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var (
@@ -143,6 +144,7 @@ func CreateHttpRequest(oldObj, newObj []byte, isOldMalformed, isNewMalformed boo
 	if newObj != nil {
 		review.Request.Object.Raw = canItMalform(newObj, isNewMalformed)
 	}
+	review.Request.Namespace = getRequestNamespace(oldObj, newObj)
 	if isDry {
 		trueBool := true
 		review.Request.DryRun = &trueBool
@@ -157,6 +159,18 @@ func CreateHttpRequest(oldObj, newObj []byte, isOldMalformed, isNewMalformed boo
 		httpRequest.Body = io.NopCloser(reader)
 	}
 	return &httpRequest, err
+}
+
+func getRequestNamespace(oldObj, newObj []byte) string {
+	for _, obj := range [][]byte{newObj, oldObj} {
+		var meta struct {
+			ObjectMeta meta_v1.ObjectMeta `json:"metadata"`
+		}
+		if obj != nil && json.Unmarshal(obj, &meta) == nil && meta.ObjectMeta.Namespace != "" {
+			return meta.ObjectMeta.Namespace
+		}
+	}
+	return ""
 }
 
 func canItMalform(obj []byte, shouldBeMalformed bool) []byte {

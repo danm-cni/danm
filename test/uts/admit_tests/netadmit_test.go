@@ -1,13 +1,19 @@
 package admit_tests
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	danmtypes "github.com/danm-cni/danm/crd/apis/danm/v1"
+	nadtypes "github.com/danm-cni/danm/crd/apis/k8s.cni.cncf.io/v1"
+	nadfake "github.com/danm-cni/danm/crd/client/nad/clientset/versioned/fake"
 	"github.com/danm-cni/danm/pkg/admit"
+	"github.com/danm-cni/danm/pkg/netcontrol"
 	stubs "github.com/danm-cni/danm/test/stubs/danm"
 	httpstub "github.com/danm-cni/danm/test/stubs/http"
 	"github.com/danm-cni/danm/test/utils"
@@ -169,7 +175,108 @@ var validateNetworkTcs = []struct {
 	{"CreateStaticTnetWithVxlan", "", "tnet-static-vxlan", TnetType, v1beta1.Create, twoDevs, nil, false, allocAndPoolAndVxlan, 1},
 	{"TNetFasttrackAllocUpdate", "alloc-without-cidr", "new-alloc-without-cidr", TnetType, v1beta1.Update, nil, nil, false, nil, 0},
 	{"TNetFasttrackLip6Update", "alloc6-lip-without-cidr", "new-alloc6-lip-without-cidr", TnetType, v1beta1.Update, nil, nil, false, nil, 0},
+	{"CniConfigExistingNadDNet", "", "cniconf", DnetType, v1beta1.Create, nil, nil, false, nil, 0},
+	{"CniConfigExistingNadWithNamespaceDNet", "", "cniconf-own-ns", DnetType, v1beta1.Create, nil, nil, false, nil, 0},
+	{"CniConfigExistingNadCNet", "", "cniconf-own-ns", CnetType, v1beta1.Create, nil, nil, false, nil, 0},
+	{"CniConfigNamespaceSubstitutedTNet", "", "cniconf", TnetType, v1beta1.Create, nidMappings, nil, false, onlyCniConfig, 0},
+	{"CniConfigForeignNamespaceSubstitutedTNet", "", "cniconf-foreign-ns", TnetType, v1beta1.Create, nidMappings, nil, false, onlyCniConfig, 0},
+	{"CniConfigOwnNamespaceTNet", "", "cniconf-own-ns", TnetType, v1beta1.Create, nidMappings, nil, false, nil, 0},
+	{"CniConfigNadOnlyInForeignNamespaceTNet", "", "cniconf-foreign-only", TnetType, v1beta1.Create, nidMappings, nil, true, nil, 0},
+	{"CniConfigReapplyWithoutNamespaceConnectedTNet", "cniconf-own-ns", "cniconf", TnetType, v1beta1.Update, nidMappings, cniconfTnet, false, onlyCniConfig, 0},
+	{"CniConfigChangeConnectedTNet", "cniconf-own-ns", "cniconf-changed", TnetType, v1beta1.Update, nidMappings, cniconfTnet, true, nil, 0},
+	{"CniConfigChangeEmptyTNet", "cniconf-own-ns", "cniconf-changed", TnetType, v1beta1.Update, nidMappings, nil, false, onlyCniConfig, 0},
+	{"CniConfigMissingNadDNet", "", "cniconf-missing-nad", DnetType, v1beta1.Create, nil, nil, true, nil, 0},
+	{"CniConfigForeignNamespaceDNet", "", "cniconf-foreign-ns", DnetType, v1beta1.Create, nil, nil, false, nil, 0},
+	{"CniConfigNadOnlyInForeignNamespaceDNet", "", "cniconf-foreign-only", DnetType, v1beta1.Create, nil, nil, false, nil, 0},
+	{"CniConfigMissingNadInForeignNamespaceDNet", "", "cniconf-foreign-missing", DnetType, v1beta1.Create, nil, nil, true, nil, 0},
+	{"CniConfigWithoutNamespaceCNet", "", "cniconf", CnetType, v1beta1.Create, nil, nil, true, nil, 0},
+	{"CniConfigInvalidRefDNet", "", "cniconf-invalid-ref", DnetType, v1beta1.Create, nil, nil, true, nil, 0},
+	{"CniConfigDynamicBackendDNet", "", "cniconf-dynamic", DnetType, v1beta1.Create, nil, nil, true, nil, 0},
+	{"CniConfigChangeEmptyDNet", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, nil, nil, false, nil, 0},
+	{"CniConfigChangeToMissingNadEmptyDNet", "cniconf", "cniconf-missing-nad", DnetType, v1beta1.Update, nil, nil, true, nil, 0},
+	{"CniConfigChangeConnectedDNet", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, nil, cniconfDnet, true, nil, 0},
+	{"CniConfigAddConnectedDNet", "cniconf-none", "cniconf", DnetType, v1beta1.Update, nil, cniconfDnet, true, nil, 0},
+	{"CniConfigRemoveConnectedDNet", "cniconf", "cniconf-none", DnetType, v1beta1.Update, nil, cniconfDnet, true, nil, 0},
+	{"CniConfigRemoveEmptyDNet", "cniconf", "cniconf-none", DnetType, v1beta1.Update, nil, nil, false, nil, 0},
+	{"CniConfigUnchangedConnectedDNet", "cniconf", "cniconf-mtu", DnetType, v1beta1.Update, nil, cniconfDnet, false, nil, 0},
+	{"CniConfigOwnNamespaceAddedConnectedDNet", "cniconf", "cniconf-own-ns", DnetType, v1beta1.Update, nil, cniconfDnet, false, nil, 0},
+	{"CniConfigChangeConnectedCNet", "cniconf-own-ns", "cniconf-own-ns-changed", CnetType, v1beta1.Update, nil, cniconfCnet, true, nil, 0},
 }
+
+var cniConfigAnnotationTcs = []struct {
+	tcName             string
+	oldNetName         string
+	newNetName         string
+	neType             string
+	opType             v1beta1.Operation
+	isDryRun           bool
+	existingNets       utils.TestArtifacts
+	markedNads         []string
+	expectedPatches    []admit.Patch
+	expectedMarkedNads []string
+}{
+	{"CreateMarksNadDNet", "", "cniconf", DnetType, v1beta1.Create, false, utils.TestArtifacts{}, nil, nil, []string{"bridge-nad"}},
+	{"CreateMarksNadCNet", "", "cniconf-own-ns", CnetType, v1beta1.Create, false, utils.TestArtifacts{}, nil, nil, []string{"bridge-nad"}},
+	{"CreateMarksNadTNet", "", "cniconf", TnetType, v1beta1.Create, false, utils.TestArtifacts{}, nil, onlyCniConfig, []string{"bridge-nad"}},
+	{"DryRunCreateDoesNotMarkNad", "", "cniconf", DnetType, v1beta1.Create, true, utils.TestArtifacts{}, nil, nil, nil},
+	{"CreateWithoutCniConfigDoesNotMarkNad", "", "cniconf-none", DnetType, v1beta1.Create, false, utils.TestArtifacts{}, nil, nil, nil},
+	{"CreateKeepsAlreadyMarkedNad", "", "cniconf", DnetType, v1beta1.Create, false, utils.TestArtifacts{}, []string{"bridge-nad"}, nil, []string{"bridge-nad"}},
+	{"ChangeMovesMarkDNet", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, false, selfRefDnets, []string{"bridge-nad"}, nil, []string{"other-bridge-nad"}},
+	{"ChangeMovesMarkCNet", "cniconf-own-ns", "cniconf-own-ns-changed", CnetType, v1beta1.Update, false, utils.TestArtifacts{}, []string{"bridge-nad"}, nil, []string{"other-bridge-nad"}},
+	{"ChangeMovesMarkTNet", "cniconf-own-ns", "cniconf-changed", TnetType, v1beta1.Update, false, utils.TestArtifacts{}, []string{"bridge-nad"}, onlyCniConfig, []string{"other-bridge-nad"}},
+	{"ChangeKeepsMarkReferencedByOtherDNet", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, false, otherRefDnets, []string{"bridge-nad"}, nil, []string{"bridge-nad", "other-bridge-nad"}},
+	{"ChangeKeepsMarkReferencedByOtherCNet", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, false, otherRefCnets, []string{"bridge-nad"}, nil, []string{"bridge-nad", "other-bridge-nad"}},
+	{"ChangeKeepsMarkReferencedByOtherTNet", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, false, otherRefTnets, []string{"bridge-nad"}, nil, []string{"bridge-nad", "other-bridge-nad"}},
+	{"ChangeUnmarksNadReferencedFromOtherNamespace", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, false, foreignRefDnets, []string{"bridge-nad"}, nil, []string{"other-bridge-nad"}},
+	{"ChangeKeepsMarkReferencedByDNetOfOtherNamespace", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, false, crossNamespaceRefDnets, []string{"bridge-nad"}, nil, []string{"bridge-nad", "other-bridge-nad"}},
+	{"RemoveUnmarksNadDNet", "cniconf", "cniconf-none", DnetType, v1beta1.Update, false, selfRefDnets, []string{"bridge-nad"}, nil, nil},
+	{"RemoveKeepsMarkReferencedByOtherDNet", "cniconf", "cniconf-none", DnetType, v1beta1.Update, false, otherRefDnets, []string{"bridge-nad"}, nil, []string{"bridge-nad"}},
+	{"DryRunChangeKeepsMark", "cniconf", "cniconf-changed", DnetType, v1beta1.Update, true, selfRefDnets, []string{"bridge-nad"}, nil, []string{"bridge-nad"}},
+	{"UnchangedRefKeepsMark", "cniconf", "cniconf-mtu", DnetType, v1beta1.Update, false, selfRefDnets, []string{"bridge-nad"}, nil, []string{"bridge-nad"}},
+	{"NamespacedRefEqualsImplicitRefDNet", "cniconf", "cniconf-own-ns", DnetType, v1beta1.Update, false, selfRefDnets, []string{"bridge-nad"}, nil, []string{"bridge-nad"}},
+}
+
+var (
+	selfRefDnets = utils.TestArtifacts{TestNets: []danmtypes.DanmNet{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}}},
+		},
+	}}
+	otherRefDnets = utils.TestArtifacts{TestNets: []danmtypes.DanmNet{
+		selfRefDnets.TestNets[0],
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "other-ref", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}}},
+		},
+	}}
+	foreignRefDnets = utils.TestArtifacts{TestNets: []danmtypes.DanmNet{
+		selfRefDnets.TestNets[0],
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "other-ref", Namespace: "foreign"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}}},
+		},
+	}}
+	crossNamespaceRefDnets = utils.TestArtifacts{TestNets: []danmtypes.DanmNet{
+		selfRefDnets.TestNets[0],
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "other-ref", Namespace: "foreign"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "cniconf-test"}}},
+		},
+	}}
+	otherRefCnets = utils.TestArtifacts{TestNets: selfRefDnets.TestNets, TestCnets: []danmtypes.ClusterNetwork{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "cniconf-test"}}},
+		},
+	}}
+	otherRefTnets = utils.TestArtifacts{TestNets: selfRefDnets.TestNets, TestTnets: []danmtypes.TenantNetwork{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "cniconf-test"}}},
+		},
+	}}
+)
 
 var (
 	valNets = []danmtypes.DanmNet{
@@ -433,6 +540,72 @@ var (
 			ObjectMeta: meta_v1.ObjectMeta{Name: "tnet-static-vxlan"},
 			Spec:       danmtypes.DanmNetSpec{NetworkType: "somethingWithHostDevice", NetworkID: "staticvx", Options: danmtypes.DanmNetOption{Cidr: "37.0.0.0/9", Device: "ens4"}},
 		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-changed", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "other-bridge-nad"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-mtu", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}, Mtu: 1500}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-none", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg"},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-own-ns", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "cniconf-test"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-own-ns-changed", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "other-bridge-nad", Namespace: "cniconf-test"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-missing-nad", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "missing-nad"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-foreign-ns", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "foreign"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-foreign-only", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "foreign-only-nad", Namespace: "foreign"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-foreign-missing", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "missing-nad", Namespace: "foreign"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-invalid-ref", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "Bridge_NAD", Namespace: "cniconf-test"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconf-dynamic", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "macvlan", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{Device: "ens4", CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}}},
+		},
+	}
+	valNads = []nadtypes.NetworkAttachmentDefinition{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "bridge-nad", Namespace: "cniconf-test"},
+			Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","type":"bridge","bridge":"mynet0"}`},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "other-bridge-nad", Namespace: "cniconf-test"},
+			Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","type":"bridge","bridge":"mynet1"}`},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "bridge-nad", Namespace: "foreign"},
+			Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","type":"bridge","bridge":"mynet0"}`},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "foreign-only-nad", Namespace: "foreign"},
+			Spec:       nadtypes.NetworkAttachmentDefinitionSpec{Config: `{"cniVersion":"0.3.1","type":"bridge","bridge":"mynet0"}`},
+		},
 	}
 )
 
@@ -457,6 +630,9 @@ var (
 		{Path: "/spec/Options/alloc"},
 		{Path: "/spec/Options/vxlan"},
 		{Path: "/spec/Options/host_device"},
+	}
+	onlyCniConfig = []admit.Patch{
+		{Path: "/spec/Options/cniConfig"},
 	}
 	onlyNid = []admit.Patch{
 		{Path: "/spec/NetworkID"},
@@ -612,6 +788,28 @@ var (
 			Spec:       danmtypes.DanmEpSpec{ApiType: "TenantNetwork", NetworkName: "mtuOldZero", Pod: "blurp"},
 		},
 	}
+	cniconfDnet = []danmtypes.DanmEp{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "random1", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmEpSpec{ApiType: "DanmNet", NetworkName: "cniconf", Pod: "blurp"},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "random2", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmEpSpec{ApiType: "DanmNet", NetworkName: "cniconf-none", Pod: "blurp"},
+		},
+	}
+	cniconfTnet = []danmtypes.DanmEp{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "random1", Namespace: "cniconf-test"},
+			Spec:       danmtypes.DanmEpSpec{ApiType: "TenantNetwork", NetworkName: "cniconf-own-ns", Pod: "blurp"},
+		},
+	}
+	cniconfCnet = []danmtypes.DanmEp{
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "random1", Namespace: "anywhere"},
+			Spec:       danmtypes.DanmEpSpec{ApiType: "ClusterNetwork", NetworkName: "cniconf-own-ns", Pod: "blurp"},
+		},
+	}
 	mtuCnet = []danmtypes.DanmEp{
 		{
 			ObjectMeta: meta_v1.ObjectMeta{Name: "random1", Namespace: "mtu-test"},
@@ -642,6 +840,12 @@ func TestValidateNetwork(t *testing.T) {
 			}
 			testClient := stubs.NewClientSetStub(testArtifacts)
 			validator.Client = testClient
+			nadClient, err := newNadClient(nil)
+			if err != nil {
+				t.Errorf("Could not create test NetworkAttachmentDefinitions, because:%v", err)
+				return
+			}
+			validator.NadClient = nadClient
 			validator.ValidateNetwork(writerStub, request)
 			err = webhook.ValidateHttpResponse(writerStub, tc.isErrorExpected, tc.expectedPatches)
 			if err != nil {
@@ -657,6 +861,69 @@ func TestValidateNetwork(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateNetworkCniConfigAnnotation(t *testing.T) {
+	validator := admit.Validator{}
+	for _, tc := range cniConfigAnnotationTcs {
+		t.Run(tc.tcName, func(t *testing.T) {
+			writerStub := httpstub.NewWriterStub()
+			oldNet, _, _ := getNetForValidate(tc.oldNetName, valNets, tc.neType)
+			newNet, _, _ := getNetForValidate(tc.newNetName, valNets, tc.neType)
+			request, err := utils.CreateHttpRequest(oldNet, newNet, false, false, tc.opType, tc.isDryRun)
+			if err != nil {
+				t.Errorf("Could not create test HTTP Request object, because:%v", err)
+				return
+			}
+			testArtifacts := tc.existingNets
+			testArtifacts.TestTconfs = nidMappings
+			validator.Client = stubs.NewClientSetStub(testArtifacts)
+			nadClient, err := newNadClient(tc.markedNads)
+			if err != nil {
+				t.Errorf("Could not create test NetworkAttachmentDefinitions, because:%v", err)
+				return
+			}
+			validator.NadClient = nadClient
+			validator.ValidateNetwork(writerStub, request)
+			err = webhook.ValidateHttpResponse(writerStub, false, tc.expectedPatches)
+			if err != nil {
+				t.Errorf("Received HTTP Response did not match expectation, because:%v", err)
+				return
+			}
+			err = validateNadMarks(nadClient, tc.expectedMarkedNads)
+			if err != nil {
+				t.Errorf("NetworkAttachmentDefinition annotations did not match expectation, because:%v", err)
+			}
+		})
+	}
+}
+
+func newNadClient(markedNads []string) (*nadfake.Clientset, error) {
+	nadClient := nadfake.NewSimpleClientset()
+	for _, nad := range valNads {
+		if slices.Contains(markedNads, nad.ObjectMeta.Name) && nad.ObjectMeta.Namespace == "cniconf-test" {
+			nad.ObjectMeta.Annotations = map[string]string{netcontrol.NadCniConfigAnnotation: "true"}
+		}
+		_, err := nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(nad.ObjectMeta.Namespace).Create(context.TODO(), &nad, meta_v1.CreateOptions{})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nadClient, nil
+}
+
+func validateNadMarks(nadClient *nadfake.Clientset, expectedMarkedNads []string) error {
+	nads, err := nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions("cniconf-test").List(context.TODO(), meta_v1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, nad := range nads.Items {
+		_, isMarked := nad.ObjectMeta.Annotations[netcontrol.NadCniConfigAnnotation]
+		if isMarked != slices.Contains(expectedMarkedNads, nad.ObjectMeta.Name) {
+			return errors.New("NetworkAttachmentDefinition:" + nad.ObjectMeta.Name + " is marked:" + strconv.FormatBool(isMarked) + ", expected marked NADs:" + strings.Join(expectedMarkedNads, ","))
+		}
+	}
+	return nil
 }
 
 func getNetForValidate(name string, nets []danmtypes.DanmNet, neType string) ([]byte, *danmtypes.DanmNet, bool) {

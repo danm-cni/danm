@@ -1,6 +1,6 @@
 module github.com/danm-cni/danm
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/apparentlymart/go-cidr v1.1.1

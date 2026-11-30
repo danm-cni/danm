@@ -39,6 +39,7 @@ hostDevices:
 # Cluster administrators can configure which CNI config files should be used by a tenant when they ask network connections to statically configured backends (i.e. not IPVLAN, MACVLAN, or SR-IOV).
 # The name of the CNI config files used for static network provisioning operations are chosen via the TenantNetwork's NetworkID parameter.
 # If the tenant user configures a static backend into the spec.NetworkType attribute of the TenantNetwork object, the NetworkID parameter will be overwritten with the value configured into this attribute.
+# When the TenantNetwork references a NetworkAttachmentDefinition from its own namespace via spec.Options.cniConfig, the CNI config is read from that NetworkAttachmentDefinition instead of the CNI config file denoted by NetworkID.
 # OPTIONAL - MAP OF NETWORTYPE:NETWORKID ENTRIES (e.g. "flannel: tenant1_config")
 networkIds:
   ## NETWORKTYPE1: NETWORKID1 ##

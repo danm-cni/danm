@@ -11,6 +11,8 @@ import (
 
 	danmtypes "github.com/danm-cni/danm/crd/apis/danm/v1"
 	danmclientset "github.com/danm-cni/danm/crd/client/clientset/versioned"
+	nadclientset "github.com/danm-cni/danm/crd/client/nad/clientset/versioned"
+	"github.com/danm-cni/danm/pkg/cnidel"
 	"github.com/danm-cni/danm/pkg/confman"
 	"github.com/danm-cni/danm/pkg/metacni"
 	"k8s.io/api/admission/v1beta1"
@@ -27,11 +29,13 @@ var (
 		"Device":      "/spec/Options/host_device",
 		"Vlan":        "/spec/Options/vlan",
 		"Vxlan":       "/spec/Options/vxlan",
+		"CniConfig":   "/spec/Options/cniConfig",
 	}
 )
 
 type Validator struct {
-	Client danmclientset.Interface
+	Client    danmclientset.Interface
+	NadClient nadclientset.Interface
 }
 
 func CreateNewValidator() (*Validator, error) {
@@ -41,6 +45,11 @@ func CreateNewValidator() (*Validator, error) {
 		return nil, err
 	}
 	validator.Client = danmClient
+	nadClient, err := cnidel.CreateNadClient("")
+	if err != nil {
+		return nil, err
+	}
+	validator.NadClient = nadClient
 	return &validator, nil
 }
 
@@ -71,6 +80,12 @@ func (validator *Validator) ValidateNetwork(responseWriter http.ResponseWriter, 
 		SendErroneousAdmissionResponse(responseWriter, admissionReview.Request, err)
 		return
 	}
+	substituteTenantCniConfigNamespace(newManifest, admissionReview.Request.Namespace)
+	err = validateCniConfig(oldManifest, newManifest, admissionReview.Request.Operation, admissionReview.Request.Namespace, validator.Client, validator.NadClient)
+	if err != nil {
+		SendErroneousAdmissionResponse(responseWriter, admissionReview.Request, err)
+		return
+	}
 	err = mutateNetManifest(validator.Client, newManifest)
 	if err != nil {
 		SendErroneousAdmissionResponse(responseWriter, admissionReview.Request, err)
@@ -80,6 +95,13 @@ func (validator *Validator) ValidateNetwork(responseWriter http.ResponseWriter, 
 	if err != nil {
 		SendErroneousAdmissionResponse(responseWriter, admissionReview.Request, err)
 		return
+	}
+	if admissionReview.Request.DryRun == nil || !*admissionReview.Request.DryRun {
+		err = syncCniConfigAnnotations(validator.Client, validator.NadClient, oldManifest, newManifest, admissionReview.Request.Namespace)
+		if err != nil {
+			SendErroneousAdmissionResponse(responseWriter, admissionReview.Request, err)
+			return
+		}
 	}
 	responseAdmissionReview := v1beta1.AdmissionReview{
 		Response: CreateReviewResponseFromPatches(createPatchListFromNetChanges(origNewManifest, newManifest)),
@@ -240,7 +262,17 @@ func createPatchListFromNetChanges(origNetwork danmtypes.DanmNet, changedNetwork
 	if origNetwork.Spec.Options.Vxlan != changedNetwork.Spec.Options.Vxlan {
 		patchList = append(patchList, CreateGenericPatchFromChange(NetworkPatchPaths["Vxlan"], changedNetwork.Spec.Options.Vxlan))
 	}
+	if origNetwork.Spec.Options.CniConfig != changedNetwork.Spec.Options.CniConfig {
+		patchList = append(patchList, CreateGenericPatchFromChange(NetworkPatchPaths["CniConfig"], changedNetwork.Spec.Options.CniConfig))
+	}
 	return patchList
+}
+
+func substituteTenantCniConfigNamespace(tnet *danmtypes.DanmNet, namespace string) {
+	if tnet.TypeMeta.Kind != "TenantNetwork" || tnet.Spec.Options.CniConfig == (danmtypes.CniConfigRef{}) {
+		return
+	}
+	tnet.Spec.Options.CniConfig.Namespace = namespace
 }
 
 // TODO: consider changing this to UserInfo based validation to truly differentiate between tenant network administrator and DANM Controller requests

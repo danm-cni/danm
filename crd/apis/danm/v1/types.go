@@ -54,7 +54,13 @@ type DanmNetOption struct {
 	// the VLAN id of the VLAN interface created on top of the host device
 	Vlan int `json:"vlan,omitempty"`
 	// MTU value of associated host and container network interfaces
-	Mtu int `json:"mtu,omitempty"`
+	Mtu       int          `json:"mtu,omitempty"`
+	CniConfig CniConfigRef `json:"cniConfig,omitzero"`
+}
+
+type CniConfigRef struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
 type IpPool struct {

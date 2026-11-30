@@ -92,7 +92,7 @@ func (cnetClient *CnetClientStub) Watch(ctx context.Context, opts meta_v1.ListOp
 }
 
 func (cnetClient *CnetClientStub) List(ctx context.Context, opts meta_v1.ListOptions) (*danmtypes.ClusterNetworkList, error) {
-	return nil, nil
+	return &danmtypes.ClusterNetworkList{Items: cnetClient.TestCnets}, nil
 }
 
 func (cnetClient *CnetClientStub) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts meta_v1.PatchOptions, subresources ...string) (result *danmtypes.ClusterNetwork, err error) {

@@ -52,6 +52,24 @@ var deleteNetworkTcs = []struct {
 	{"dryRunDoesNotFreeVni", "ipvlan", validConf, nil, false, false, nil, 0, true, nil},
 }
 
+var deleteNetworkCniConfigTcs = []struct {
+	tcName             string
+	oldNetName         string
+	isDryRun           bool
+	existingNets       utils.TestArtifacts
+	expectedMarkedNads []string
+}{
+	{"deleteUnmarksNadDnet", "cniconfDnet", false, utils.TestArtifacts{}, nil},
+	{"deleteUnmarksNadTnet", "cniconfTnet", false, utils.TestArtifacts{}, nil},
+	{"deleteUnmarksNadCnet", "cniconfCnet", false, utils.TestArtifacts{}, nil},
+	{"deleteUnmarksNadReferencedFromOtherNamespace", "cniconfDnet", false, utils.TestArtifacts{TestNets: foreignRefDnets.TestNets[1:]}, nil},
+	{"deleteKeepsMarkReferencedByOtherDnet", "cniconfDnet", false, otherRefDnets, []string{"bridge-nad"}},
+	{"deleteKeepsMarkReferencedByOtherTnet", "cniconfCnet", false, utils.TestArtifacts{TestTnets: otherRefTnets.TestTnets}, []string{"bridge-nad"}},
+	{"deleteKeepsMarkReferencedByOtherCnet", "cniconfTnet", false, utils.TestArtifacts{TestCnets: otherRefCnets.TestCnets}, []string{"bridge-nad"}},
+	{"dryRunDeleteKeepsMark", "cniconfDnet", true, utils.TestArtifacts{}, []string{"bridge-nad"}},
+	{"deleteWithMissingNad", "cniconfMissingNad", false, utils.TestArtifacts{}, []string{"bridge-nad"}},
+}
+
 var (
 	delNets = []danmtypes.DanmNet{
 		{
@@ -102,6 +120,26 @@ var (
 					{Namespace: "sdm", Objects: []string{"rip3"}},
 				},
 			},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconfDnet", Namespace: "cniconf-test"},
+			TypeMeta:   meta_v1.TypeMeta{Kind: "DanmNet"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconfTnet", Namespace: "cniconf-test"},
+			TypeMeta:   meta_v1.TypeMeta{Kind: "TenantNetwork"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "cniconf-test"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconfCnet"},
+			TypeMeta:   meta_v1.TypeMeta{Kind: "ClusterNetwork"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "bridge-nad", Namespace: "cniconf-test"}}},
+		},
+		{
+			ObjectMeta: meta_v1.ObjectMeta{Name: "cniconfMissingNad", Namespace: "cniconf-test"},
+			TypeMeta:   meta_v1.TypeMeta{Kind: "DanmNet"},
+			Spec:       danmtypes.DanmNetSpec{NetworkType: "bridge", NetworkID: "nanomsg", Options: danmtypes.DanmNetOption{CniConfig: danmtypes.CniConfigRef{Name: "missing-nad"}}},
 		},
 	}
 	delConf = []danmtypes.TenantConfig{
@@ -239,6 +277,38 @@ func TestDeleteNetwork(t *testing.T) {
 			err = validateRipDeletions(tc.expectedRipDeletions, testClient.DanmClient.RipClient)
 			if err != nil {
 				t.Errorf("ReservedIP cleanup did not match expectation, because:%v", err)
+			}
+		})
+	}
+}
+
+func TestDeleteNetworkCniConfigAnnotation(t *testing.T) {
+	validator := admit.Validator{}
+	for _, tc := range deleteNetworkCniConfigTcs {
+		t.Run(tc.tcName, func(t *testing.T) {
+			writerStub := httpstub.NewWriterStub()
+			oldNet, _, _ := getTestNet(tc.oldNetName, delNets)
+			request, err := utils.CreateHttpRequest(oldNet, nil, false, false, "", tc.isDryRun)
+			if err != nil {
+				t.Errorf("Could not create test HTTP Request object, because:%v", err)
+				return
+			}
+			validator.Client = stubs.NewClientSetStub(tc.existingNets)
+			nadClient, err := newNadClient([]string{"bridge-nad"})
+			if err != nil {
+				t.Errorf("Could not create test NetworkAttachmentDefinitions, because:%v", err)
+				return
+			}
+			validator.NadClient = nadClient
+			validator.DeleteNetwork(writerStub, request)
+			err = webhook.ValidateHttpResponse(writerStub, false, nil)
+			if err != nil {
+				t.Errorf("Received HTTP Response did not match expectation, because:%v", err)
+				return
+			}
+			err = validateNadMarks(nadClient, tc.expectedMarkedNads)
+			if err != nil {
+				t.Errorf("NetworkAttachmentDefinition annotations did not match expectation, because:%v", err)
 			}
 		})
 	}

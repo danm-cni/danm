@@ -14,12 +14,18 @@ rules:
   resources:
   - tenantconfigs
   - danmeps
+  - danmnets
   - tenantnetworks
   - tenantnetworks/status
   - clusternetworks
   - clusternetworks/status
   - reservedips
   verbs: ["*"]
+- apiGroups:
+  - k8s.cni.cncf.io
+  resources:
+  - network-attachment-definitions
+  verbs: ["get", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -55,7 +61,7 @@ webhooks:
         resources: ["danmnets", "clusternetworks", "tenantnetworks"]
     failurePolicy: Fail
     timeoutSeconds: 25
-    sideEffects: None
+    sideEffects: NoneOnDryRun
     admissionReviewVersions:
     - "v1beta1"
   - name: danm-configvalidation.danm.io
