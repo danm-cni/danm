@@ -12,8 +12,6 @@ import (
 	"strings"
 
 	danmtypes "github.com/danm-cni/danm/crd/apis/danm/v1"
-	danmclientset "github.com/danm-cni/danm/crd/client/clientset/versioned"
-	"github.com/danm-cni/danm/pkg/confman"
 	"github.com/danm-cni/danm/pkg/datastructs"
 	"github.com/danm-cni/danm/pkg/ipam"
 	"github.com/danm-cni/danm/pkg/netcontrol"
@@ -127,10 +125,6 @@ func (validator *Validator) validateReserveIp(newNet *danmtypes.DanmNet, oldIp, 
 	if errs := validation.IsValidLabelValue(newIp.Spec.Network.Name); len(errs) > 0 {
 		return fmt.Errorf("network:%v cannot be referenced because ReservedIPs are looked up via network name labels and label validation fails with: %v", newIp.Spec.Network.Name, strings.Join(errs, ", "))
 	}
-	err = validateNetworkRef(newIp, validator.Client)
-	if err != nil {
-		return fmt.Errorf("network reference validation failed with error: %w", err)
-	}
 	err = validator.validateIps(newNet, newIp)
 	if err != nil {
 		return fmt.Errorf("IP reservation validation failed with error: %w", err)
@@ -161,19 +155,6 @@ func (validator *Validator) isOldIpReferenced(oldIp *danmtypes.ReservedIP) (bool
 		}
 	}
 	return false, nil
-}
-
-func validateNetworkRef(newIp *danmtypes.ReservedIP, client danmclientset.Interface) error {
-	if newIp.Spec.Network.Type == netcontrol.ClusterNetworkKind {
-		isCnetAllowed, err := confman.CheckCnetPrivilege(client, newIp.Spec.Network.Name, confman.ReservedIpPrivilege)
-		if err != nil {
-			return err
-		}
-		if !isCnetAllowed {
-			return fmt.Errorf("referenced ClusterNetwork:%v is not configured with reservedIp privilege in TenantConfig", newIp.Spec.Network.Name)
-		}
-	}
-	return nil
 }
 
 func (validator *Validator) validateIps(dnet *danmtypes.DanmNet, newIp *danmtypes.ReservedIP) error {

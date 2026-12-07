@@ -30,14 +30,6 @@ var (
 		},
 		{
 			TypeMeta:   meta_v1.TypeMeta{Kind: "ReservedIP"},
-			ObjectMeta: meta_v1.ObjectMeta{Name: "cnet"},
-			Spec: danmtypes.ReservedIPSpec{
-				Network: danmtypes.RipNetworkSelector{Name: "default", Type: "ClusterNetwork"},
-				Ips:     []danmtypes.RipIP{{Address: "", Shareable: false}},
-			},
-		},
-		{
-			TypeMeta:   meta_v1.TypeMeta{Kind: "ReservedIP"},
 			ObjectMeta: meta_v1.ObjectMeta{Name: "nonet"},
 			Spec: danmtypes.ReservedIPSpec{
 				Network: danmtypes.RipNetworkSelector{Name: "bogus", Type: "ClusterNetwork"},
@@ -449,36 +441,6 @@ var epListErrorEps = []danmtypes.DanmEp{
 }
 
 var (
-	tconfs = []danmtypes.TenantConfig{
-		{
-			ObjectMeta: meta_v1.ObjectMeta{Name: "vlan"}, TypeMeta: meta_v1.TypeMeta{Kind: "TenantConfig"},
-			HostDevices: []danmtypes.IfaceProfile{
-				{Name: "ens4", VniType: "vlan", VniRange: "900-4094"},
-			},
-		},
-		{
-			ObjectMeta: meta_v1.ObjectMeta{Name: "wrongPriv"}, TypeMeta: meta_v1.TypeMeta{Kind: "TenantConfig"},
-			AllowedCNets: []danmtypes.AllowedCNet{
-				{
-					Name:       "default",
-					Privileges: []string{"notReserved"},
-				},
-			},
-		},
-		{
-			ObjectMeta: meta_v1.ObjectMeta{Name: "bueno"}, TypeMeta: meta_v1.TypeMeta{Kind: "TenantConfig"},
-			AllowedCNets: []danmtypes.AllowedCNet{
-				{
-					Name:       "superDualStackWithStatus",
-					Privileges: []string{"reservedIp"},
-				},
-				{
-					Name:       "superDualStackWithStatusDupe",
-					Privileges: []string{"reservedIp"},
-				},
-			},
-		},
-	}
 	tnets = []danmtypes.TenantNetwork{
 		{
 			ObjectMeta: meta_v1.ObjectMeta{Name: "calico", Namespace: "rip-test"},
@@ -652,7 +614,6 @@ var validateRipTcs = []struct {
 	tcName                 string
 	oldRipName             string
 	newRipName             string
-	tconfName              string
 	opType                 v1beta1.Operation
 	isErrorExpected        bool
 	expectedOldTnetStatus  *danmtypes.DanmNetStatus
@@ -663,56 +624,53 @@ var validateRipTcs = []struct {
 	testEps                []danmtypes.DanmEp
 	isRipListErrorExpected bool
 }{
-	{"emptyRequest", "", "", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"malformedOldObject", "malformed", "", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"malformedNewObject", "", "malformed", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"emptyRip", "", "empty-rip", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"createNoNetwork", "", "nonet", "bueno", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"cnetWoTconf", "", "cnet", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"cnetNotAllowed", "", "cnet", "vlan", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"cnetWrongPrivilege", "", "cnet", "wrongPriv", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"malformedIp", "", "wrongIp", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"emptyCidr", "", "v4NoCidr", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"v4OutsideCidr", "", "v4OutsideCidr", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"emptyNet6", "", "v6NoCidr", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"v6OutsideCidr", "", "v6OutsideCidr", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"doubleV4", "", "doubleV4", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"doubleV6", "", "doubleV6", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"reservedName", "", "dynamic", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"nameTooLongForALabelValue", "", "rip-name-that-is-too-long-to-be-used-as-a-label-value-on-danmeps", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"networkNameTooLongForALabelValue", "", "networkNameTooLong", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"dsTnetSuccessNewStatus", "", "dsTnetSuccess", "", v1beta1.Create, false, nil, nil, &ripTestStatus, nil, tnetDsLabels, nil, false},
-	{"dsCnetSuccessStatusAppend", "", "dsCnetSuccess", "bueno", v1beta1.Create, false, nil, nil, nil, &ripTestStatusCnet, cnetDsLabels, nil, false},
-	{"dsCnetSuccessStatusNoAppendDueToDupe", "", "dsCnetSuccessDupe", "bueno", v1beta1.Create, false, nil, nil, nil, &ripTestStatusCnetDupe, cnetDupeLabels, nil, false},
-	{"dsCnetUpdateSuccessStatusAppend", "dsCnetSuccessUpdate", "dsCnetSuccess", "bueno", v1beta1.Update, false, nil, nil, nil, &ripTestStatusCnet, cnetDsLabels, nil, false},
-	{"dsCnetUpdateSuccessStatusNoAppendDueToDupe", "dsCnetSuccessDupeUpdate", "dsCnetSuccessDupe", "bueno", v1beta1.Update, false, nil, nil, nil, &ripTestStatusCnetDupe, cnetDupeLabels, nil, false},
-	{"dryDsCnetSuccessStatusAppend", "", "dsCnetSuccess", "bueno", v1beta1.Create, false, nil, nil, nil, nil, cnetDsLabels, nil, false},
-	{"deleteNoNetworkSuccess", "deleteNoNetwork", "", "bueno", v1beta1.Delete, false, nil, nil, nil, nil, nil, nil, false},
-	{"dsCnetChangeNetworkRefSuccess", "dsCnetSuccessDupe", "dsCnetSuccessUpdate", "bueno", v1beta1.Update, false, nil, &ripTestStatusCnetOld, nil, &ripUpdateNetRef, cnetDsLabels, nil, false},
-	{"deleteLastRipInNs", "deleteLastRipInStatus", "", "", v1beta1.Delete, false, nil, &ripDeleteLastObject, nil, nil, nil, nil, false},
-	{"labelsMergedIntoAlreadyLabelledRip", "", "alreadyLabelled", "bueno", v1beta1.Create, false, nil, nil, nil, nil, labelsMergedIntoExistingSet, nil, false},
-	{"noPatchWhenLabelsAreAlreadyCorrect", "", "correctlyLabelled", "", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
-	{"staleLabelRefreshedOnUpdate", "", "staleTypeLabel", "", v1beta1.Update, false, nil, nil, nil, nil, onlyTypeLabelRefreshed, nil, false},
-	{"emptyNetworkTypeDefaultedInLabel", "", "defaultedType", "", v1beta1.Create, false, nil, nil, nil, nil, tnetDsLabels, nil, false},
-	{"v4AddressAlreadyReserved", "", "v4AddressTaken", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"v6AddressAlreadyReservedInAnotherNotation", "", "v6AddressTakenInAnotherNotation", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"cnetAddressAlreadyReservedInAnotherNs", "", "cnetAddressTakenInAnotherNs", "bueno", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"sameAddressReservedOnAnotherNetwork", "", "addressOnlyTakenOnAnotherNetwork", "", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
-	{"sameTnetAddressReservedInAnotherNs", "", "addressOnlyTakenInAnotherNs", "", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
-	{"ripDoesNotConflictWithItsOwnStoredCopy", "selfUpdatedRip", "selfUpdatedRip", "", v1beta1.Update, false, nil, nil, nil, nil, nil, nil, false},
-	{"ripListFailure", "", "addressOnlyTakenOnAnotherNetwork", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, true},
-	{"deleteSharedRipHeldByAPod", "sharedV4Rip", "", "", v1beta1.Delete, true, nil, nil, nil, nil, nil, ripReferencingEps, false},
-	{"updateSharedV6RipHeldByAPod", "sharedV6Rip", "sharedV6Rip", "", v1beta1.Update, true, nil, nil, nil, nil, nil, ripReferencingEps, false},
-	{"deleteExclusiveRipHeldByAPod", "exclusiveRip", "", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, ripReferencingEps, false},
-	{"deleteSharedRipHeldByAPodOfAnotherNs", "sharedRipOfAnotherNs", "", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, ripReferencingEps, false},
-	{"deleteSharedRipWithoutAnyPod", "unreferencedSharedRip", "", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, ripReferencingEps, false},
-	{"epListFailure", "sharedV4Rip", "", "", v1beta1.Delete, true, nil, nil, nil, nil, nil, epListErrorEps, false},
-	{"v4AddressAlreadyDynamicallyAllocated", "", "v4DynamicallyAllocated", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"v4AddressFreeInAllocBitmask", "", "v4NotDynamicallyAllocated", "", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
-	{"v6AddressAlreadyDynamicallyAllocated", "", "v6DynamicallyAllocated", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"onlyV6AddressDynamicallyAllocatedInDualStackRip", "", "dsPartiallyAllocated", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
-	{"v6AddressOutsideOfAllocCidrIsNotCheckedInBitmask", "", "v6OutsideAllocCidr", "", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
-	{"v6AllocBitmaskIsNotCheckedWithoutAllocCidr", "", "v6WithoutAllocCidr", "", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
+	{"emptyRequest", "", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"malformedOldObject", "malformed", "", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"malformedNewObject", "", "malformed", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"emptyRip", "", "empty-rip", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"createNoNetwork", "", "nonet", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"malformedIp", "", "wrongIp", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"emptyCidr", "", "v4NoCidr", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"v4OutsideCidr", "", "v4OutsideCidr", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"emptyNet6", "", "v6NoCidr", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"v6OutsideCidr", "", "v6OutsideCidr", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"doubleV4", "", "doubleV4", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"doubleV6", "", "doubleV6", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"reservedName", "", "dynamic", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"nameTooLongForALabelValue", "", "rip-name-that-is-too-long-to-be-used-as-a-label-value-on-danmeps", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"networkNameTooLongForALabelValue", "", "networkNameTooLong", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"dsTnetSuccessNewStatus", "", "dsTnetSuccess", v1beta1.Create, false, nil, nil, &ripTestStatus, nil, tnetDsLabels, nil, false},
+	{"dsCnetSuccessStatusAppend", "", "dsCnetSuccess", v1beta1.Create, false, nil, nil, nil, &ripTestStatusCnet, cnetDsLabels, nil, false},
+	{"dsCnetSuccessStatusNoAppendDueToDupe", "", "dsCnetSuccessDupe", v1beta1.Create, false, nil, nil, nil, &ripTestStatusCnetDupe, cnetDupeLabels, nil, false},
+	{"dsCnetUpdateSuccessStatusAppend", "dsCnetSuccessUpdate", "dsCnetSuccess", v1beta1.Update, false, nil, nil, nil, &ripTestStatusCnet, cnetDsLabels, nil, false},
+	{"dsCnetUpdateSuccessStatusNoAppendDueToDupe", "dsCnetSuccessDupeUpdate", "dsCnetSuccessDupe", v1beta1.Update, false, nil, nil, nil, &ripTestStatusCnetDupe, cnetDupeLabels, nil, false},
+	{"dryDsCnetSuccessStatusAppend", "", "dsCnetSuccess", v1beta1.Create, false, nil, nil, nil, nil, cnetDsLabels, nil, false},
+	{"deleteNoNetworkSuccess", "deleteNoNetwork", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, nil, false},
+	{"dsCnetChangeNetworkRefSuccess", "dsCnetSuccessDupe", "dsCnetSuccessUpdate", v1beta1.Update, false, nil, &ripTestStatusCnetOld, nil, &ripUpdateNetRef, cnetDsLabels, nil, false},
+	{"deleteLastRipInNs", "deleteLastRipInStatus", "", v1beta1.Delete, false, nil, &ripDeleteLastObject, nil, nil, nil, nil, false},
+	{"labelsMergedIntoAlreadyLabelledRip", "", "alreadyLabelled", v1beta1.Create, false, nil, nil, nil, nil, labelsMergedIntoExistingSet, nil, false},
+	{"noPatchWhenLabelsAreAlreadyCorrect", "", "correctlyLabelled", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
+	{"staleLabelRefreshedOnUpdate", "", "staleTypeLabel", v1beta1.Update, false, nil, nil, nil, nil, onlyTypeLabelRefreshed, nil, false},
+	{"emptyNetworkTypeDefaultedInLabel", "", "defaultedType", v1beta1.Create, false, nil, nil, nil, nil, tnetDsLabels, nil, false},
+	{"v4AddressAlreadyReserved", "", "v4AddressTaken", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"v6AddressAlreadyReservedInAnotherNotation", "", "v6AddressTakenInAnotherNotation", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"cnetAddressAlreadyReservedInAnotherNs", "", "cnetAddressTakenInAnotherNs", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"sameAddressReservedOnAnotherNetwork", "", "addressOnlyTakenOnAnotherNetwork", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
+	{"sameTnetAddressReservedInAnotherNs", "", "addressOnlyTakenInAnotherNs", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
+	{"ripDoesNotConflictWithItsOwnStoredCopy", "selfUpdatedRip", "selfUpdatedRip", v1beta1.Update, false, nil, nil, nil, nil, nil, nil, false},
+	{"ripListFailure", "", "addressOnlyTakenOnAnotherNetwork", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, true},
+	{"deleteSharedRipHeldByAPod", "sharedV4Rip", "", v1beta1.Delete, true, nil, nil, nil, nil, nil, ripReferencingEps, false},
+	{"updateSharedV6RipHeldByAPod", "sharedV6Rip", "sharedV6Rip", v1beta1.Update, true, nil, nil, nil, nil, nil, ripReferencingEps, false},
+	{"deleteExclusiveRipHeldByAPod", "exclusiveRip", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, ripReferencingEps, false},
+	{"deleteSharedRipHeldByAPodOfAnotherNs", "sharedRipOfAnotherNs", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, ripReferencingEps, false},
+	{"deleteSharedRipWithoutAnyPod", "unreferencedSharedRip", "", v1beta1.Delete, false, nil, nil, nil, nil, nil, ripReferencingEps, false},
+	{"epListFailure", "sharedV4Rip", "", v1beta1.Delete, true, nil, nil, nil, nil, nil, epListErrorEps, false},
+	{"v4AddressAlreadyDynamicallyAllocated", "", "v4DynamicallyAllocated", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"v4AddressFreeInAllocBitmask", "", "v4NotDynamicallyAllocated", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
+	{"v6AddressAlreadyDynamicallyAllocated", "", "v6DynamicallyAllocated", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"onlyV6AddressDynamicallyAllocatedInDualStackRip", "", "dsPartiallyAllocated", v1beta1.Create, true, nil, nil, nil, nil, nil, nil, false},
+	{"v6AddressOutsideOfAllocCidrIsNotCheckedInBitmask", "", "v6OutsideAllocCidr", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
+	{"v6AllocBitmaskIsNotCheckedWithoutAllocCidr", "", "v6WithoutAllocCidr", v1beta1.Create, false, nil, nil, nil, nil, nil, nil, false},
 }
 
 func TestValidateReservedIp(t *testing.T) {
@@ -731,15 +689,7 @@ func TestValidateReservedIp(t *testing.T) {
 				t.Errorf("Could not create test HTTP Request object, because:%v", err)
 				return
 			}
-			var testConf []danmtypes.TenantConfig
-			if tc.tconfName != "" {
-				for _, tconf := range tconfs {
-					if tconf.Name == tc.tconfName {
-						testConf = append(testConf, tconf)
-					}
-				}
-			}
-			testArtifacts := utils.TestArtifacts{TestTnets: tnets, TestCnets: cnets, TestTconfs: testConf,
+			testArtifacts := utils.TestArtifacts{TestTnets: tnets, TestCnets: cnets,
 				TestRips: existingRips, TestEps: tc.testEps, IsRipListErrorExpected: tc.isRipListErrorExpected}
 			testClient := stubs.NewClientSetStub(testArtifacts)
 			validator.Client = testClient

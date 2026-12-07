@@ -136,20 +136,6 @@ spec:
 apiVersion: danm.io/v1
 kind: ReservedIP
 metadata:
-  name: cnet
-  namespace: default
-spec:
-  network:
-    name: non-reservable-l3
-    type: ClusterNetwork
-  ips:
-  - address: 10.100.1.50
-  - address: 2a00:8a00:a000:1193::1
-    shareable: true
----
-apiVersion: danm.io/v1
-kind: ReservedIP
-metadata:
   name: dynamic
   namespace: default
 spec:

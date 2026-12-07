@@ -146,7 +146,6 @@ type TenantConfig struct {
 	meta_v1.ObjectMeta `json:"metadata"`
 	HostDevices        []IfaceProfile    `json:"hostDevices,omitempty"`
 	NetworkIds         map[string]string `json:"networkIds,omitempty"`
-	AllowedCNets       []AllowedCNet     `json:"allowedClusterNetworks,omitempty"`
 }
 
 type IfaceProfile struct {
@@ -154,11 +153,6 @@ type IfaceProfile struct {
 	VniType  string `json:"vniType,omitempty"`
 	VniRange string `json:"vniRange,omitempty"`
 	Alloc    string `json:"alloc,omitempty"`
-}
-
-type AllowedCNet struct {
-	Name       string   `json:"name"`
-	Privileges []string `json:"privileges"`
 }
 
 // +genclient:nonNamespaced
