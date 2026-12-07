@@ -16,8 +16,7 @@ import (
 )
 
 const (
-	TenantConfigKind    = "TenantConfig"
-	ReservedIpPrivilege = "reservedIp"
+	TenantConfigKind = "TenantConfig"
 )
 
 func GetTenantConfig(danmClient danmclientset.Interface) (*danmtypes.TenantConfig, error) {
@@ -155,23 +154,4 @@ func updateTenantConf(danmClient danmclientset.Interface, tconf *danmtypes.Tenan
 		wasRefreshed = true
 	}
 	return newConf, wasRefreshed, err
-}
-
-func CheckCnetPrivilege(client danmclientset.Interface, cnet, privilege string) (bool, error) {
-	tconf, err := GetTenantConfig(client)
-	if err != nil {
-		return false, err
-	}
-	isCnetAllowed := false
-	for _, allowedCnet := range tconf.AllowedCNets {
-		if cnet == allowedCnet.Name {
-			for _, priv := range allowedCnet.Privileges {
-				if priv == privilege {
-					isCnetAllowed = true
-					break
-				}
-			}
-		}
-	}
-	return isCnetAllowed, nil
 }

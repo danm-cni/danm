@@ -2,7 +2,7 @@
 apiVersion: danm.io/v1
 kind: TenantConfig
 metadata:
-  name: ripprivilege
+  name: reservedip-example
 hostDevices:
 - name: wlo1
   vniType: vlan
@@ -15,33 +15,11 @@ hostDevices:
   vniRange: 2000-3000
 networkIds:
   flannel: flannel
-allowedClusterNetworks:
-- name: examplel3
-  privileges:
-  - reservedIp
 ---
 apiVersion: danm.io/v1
 kind: ClusterNetwork
 metadata:
   name: examplel3
-spec:
-  NetworkID: examplel3
-  NetworkType: ipvlan
-  Options:
-    host_device: wlo1
-    vlan: 500
-    container_prefix: ext
-    rt_tables: 100
-    cidr: 10.100.1.0/24
-    allocation_pool:
-      start: 10.100.1.100
-      end: 10.100.1.200
-    net6: 2a00:8a00:a000:1193::/64
----
-apiVersion: danm.io/v1
-kind: ClusterNetwork
-metadata:
-  name: non-reservable-l3
 spec:
   NetworkID: examplel3
   NetworkType: ipvlan
